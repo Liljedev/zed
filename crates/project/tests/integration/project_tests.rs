@@ -4271,6 +4271,110 @@ async fn test_edits_from_lsp_with_replacement_followed_by_adjacent_insertion(
 }
 
 #[gpui::test]
+async fn test_edits_from_lsp_with_overlapping_multiline_replacements(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let text = "
+        export const obj = {
+          b: 1,
+          a: {
+            d: 1,
+            c: {
+              f: 1,
+              e: 1,
+            },
+          },
+        };
+    "
+    .unindent();
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            "a.js": text.clone(),
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/a.js"), cx)
+        })
+        .await
+        .unwrap();
+
+    let edits = lsp_store
+        .update(cx, |lsp_store, cx| {
+            lsp_store.as_local_mut().unwrap().edits_from_lsp(
+                &buffer,
+                [
+                    lsp::TextEdit {
+                        range: lsp::Range::new(lsp::Position::new(1, 2), lsp::Position::new(8, 2)),
+                        new_text: "
+                            a: {
+                              d: 1,
+                              c: {
+                                f: 1,
+                                e: 1,
+                              },
+                            },
+                            b: 1,
+                        "
+                        .unindent(),
+                    },
+                    lsp::TextEdit {
+                        range: lsp::Range::new(lsp::Position::new(3, 4), lsp::Position::new(7, 4)),
+                        new_text: "
+                            c: {
+                              f: 1,
+                              e: 1,
+                            },
+                            d: 1,
+                        "
+                        .unindent(),
+                    },
+                    lsp::TextEdit {
+                        range: lsp::Range::new(lsp::Position::new(5, 6), lsp::Position::new(6, 11)),
+                        new_text: "
+                            e: 1,
+                            f: 1,
+                        "
+                        .unindent(),
+                    },
+                ],
+                LanguageServerId(0),
+                None,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+
+    buffer.update(cx, |buffer, cx| {
+        assert!(
+            edits.iter().all(|(_, text)| !text.contains("b: 1c:") && !text.contains("d: 1e: 1")),
+            "overlapping edits should not be merged into malformed replacement text: {edits:?}"
+        );
+        assert!(
+            edits.iter().any(|(_, text)| text.contains("a: {")),
+            "expected to preserve the outer replacement text without concatenation: {edits:?}"
+        );
+        assert!(
+            edits.iter().any(|(_, text)| text.contains("c: {") || text.contains("e: 1,")),
+            "expected to preserve nested replacement text without concatenation: {edits:?}"
+        );
+
+        let _ = buffer;
+        let _ = cx;
+    });
+}
+
+#[gpui::test]
 async fn test_invalid_edits_from_lsp2(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

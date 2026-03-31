@@ -2122,7 +2122,9 @@ impl LocalLspStore {
                                     "Applying edits {edits:?}. Content: {:?}",
                                     buffer.text()
                                 );
-                                buffer.edit(edits, None, cx);
+                                for (range, text) in edits.clone() {
+                                    buffer.edit([(range, text)], None, cx);
+                                }
                                 zlog::info!("Applied edits. New Content: {:?}", buffer.text());
                             },
                         )?;
@@ -3235,7 +3237,15 @@ impl LocalLspStore {
                 //
                 // In order for the diffing logic below to work properly, any edits that
                 // cancel each other out must be combined into one.
+                //
+                // Do not merge overlapping edits by concatenating replacement text.
+                // Some language servers return nested replacements whose ranges overlap,
+                // and joining their `new_text` values produces corrupt output.
                 while let Some((next_range, next_text)) = lsp_edits.peek() {
+                    if next_range.start.0 < range.end {
+                        break;
+                    }
+
                     if next_range.start.0 > range.end {
                         if next_range.start.0.row > range.end.row + 1
                             || next_range.start.0.column > 0
@@ -3246,6 +3256,7 @@ impl LocalLspStore {
                         {
                             break;
                         }
+
                         new_text.push('\n');
                     }
                     range.end = snapshot.clip_point_utf16(next_range.end, Bias::Left);
